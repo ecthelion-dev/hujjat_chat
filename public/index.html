@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HujjatChat — Jamoa fayl chati</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- LOGIN SCREEN -->
+  <div id="login-view" class="login-screen hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-logo">✈️</div>
+        <div>
+          <h1>HujjatChat</h1>
+          <p class="muted">Jamoaning umumiy fayl va xabarlar chati</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="form-stack">
+        <input id="login-username" type="text" placeholder="Login" required autocomplete="username" />
+        <input id="login-password" type="password" placeholder="Parol" required autocomplete="current-password" />
+        <div id="login-error" class="error-box hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Kirish</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- TELEGRAM-STYLE APP -->
+  <div id="app-view" class="tg-shell hidden">
+    <!-- LEFT SIDEBAR -->
+    <aside class="tg-sidebar">
+      <div class="tg-sidebar-top">
+        <div class="tg-brand">
+          <span class="tg-brand-icon">✈️</span>
+          <span>HujjatChat</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button id="btn-theme-toggle" class="icon-btn" title="Tungi / Kunduzgi rejim">🌙</button>
+          <button id="btn-new-channel" class="icon-btn" title="Yangi kanal qo‘shish">+</button>
+        </div>
+      </div>
+
+      <div class="tg-search-box">
+        <input id="search-input" type="text" placeholder="🔍 Fayl yoki xabar qidirish..." />
+      </div>
+
+      <div class="tg-channels" id="channels-list"></div>
+
+      <div class="tg-sidebar-footer">
+        <button id="btn-manage-users" class="footer-action hidden">👥 Xodimlar</button>
+        <div class="me-row">
+          <button type="button" id="btn-edit-profile" class="me-clickable" title="Profilni tahrirlash">
+            <div id="me-avatar" class="avatar"></div>
+            <div class="me-text">
+              <div id="me-name" class="me-name"></div>
+              <div id="me-pos" class="me-pos"></div>
+            </div>
+          </button>
+          <button id="btn-logout" class="icon-btn" title="Chiqish">↪</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- RIGHT CHAT AREA -->
+    <main class="tg-main" id="chat-drop-area">
+      <header class="tg-chat-header">
+        <div class="tg-header-left">
+          <button type="button" id="btn-mobile-back" class="back-btn mobile-only" title="Kanallar" aria-label="Orqaga">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+          <div style="min-width:0">
+            <div id="chat-title" class="tg-chat-title">Barcha xabarlar</div>
+            <div id="chat-subtitle" class="tg-chat-sub">6 a'zo • Hujjatlar va yozishmalar</div>
+          </div>
+        </div>
+        <div class="tg-header-actions">
+          <button id="btn-only-files" class="chip-btn" title="Faqat fayllarni ko‘rsatish">📎 <span class="hide-sm">Faqat fayllar</span></button>
+        </div>
+      </header>
+
+      <!-- MESSAGES FEED -->
+      <div id="messages-feed" class="tg-feed"></div>
+
+      <!-- DROP OVERLAY -->
+      <div id="drop-overlay" class="drop-overlay hidden">
+        <div class="drop-overlay-box">📎 Faylni shu yerga tashlang</div>
+      </div>
+
+      <!-- COMPOSER -->
+      <div class="tg-composer-wrap">
+        <div id="reply-preview-bar" class="reply-bar hidden">
+          <div class="reply-bar-body">
+            <div id="reply-bar-author" class="reply-bar-author"></div>
+            <div id="reply-bar-text" class="reply-bar-text"></div>
+          </div>
+          <button type="button" id="btn-cancel-reply" class="icon-btn small">✕</button>
+        </div>
+
+        <div id="attached-file-bar" class="attached-bar hidden">
+          <span id="attached-file-name">📎 fayl.pdf</span>
+          <button type="button" id="btn-remove-file" class="icon-btn small">✕</button>
+        </div>
+
+        <div id="audience-popover" class="audience-popover hidden">
+          <div class="popover-title">Kimlar ko‘rsin?</div>
+          <label class="pop-radio">
+            <input type="radio" name="visibility" value="all" checked />
+            <span>🌐 Barcha xodimlar</span>
+          </label>
+          <label class="pop-radio">
+            <input type="radio" name="visibility" value="selected" />
+            <span>🔒 Faqat tanlanganlar</span>
+          </label>
+          <div id="recipients-list" class="recipients-list hidden"></div>
+        </div>
+
+        <form id="composer-form" class="tg-composer">
+          <input id="file-input" type="file" class="hidden" />
+          <button type="button" id="btn-attach" class="composer-icon-btn" title="Fayl biriktirish">📎</button>
+          <button type="button" id="btn-audience" class="audience-btn" title="Kimga ko‘rinishini tanlash">🌐 Hammaga</button>
+          <input id="msg-input" type="text" placeholder="Xabar yozing yoki fayl tashlang..." autocomplete="off" />
+          <button type="submit" class="send-btn" title="Yuborish">➤</button>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <!-- FORWARD MODAL -->
+  <div id="forward-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>↪ Xabarni uzatish</h3>
+        <button class="icon-btn" data-close="forward-modal">✕</button>
+      </div>
+      <form id="forward-form" class="form-stack">
+        <div id="forward-preview" class="forward-preview-box"></div>
+
+        <div>
+          <div class="info-label">Qaysi kanalga?</div>
+          <select id="forward-folder"></select>
+        </div>
+
+        <div>
+          <div class="info-label">Kimlar ko‘rsin?</div>
+          <div class="form-stack" style="gap:8px">
+            <label class="pop-radio">
+              <input type="radio" name="fwd-visibility" value="all" checked />
+              <span>🌐 Barcha xodimlar</span>
+            </label>
+            <label class="pop-radio">
+              <input type="radio" name="fwd-visibility" value="selected" />
+              <span>🔒 Faqat tanlanganlar</span>
+            </label>
+            <div id="forward-recipients" class="recipients-list hidden"></div>
+          </div>
+        </div>
+
+        <div id="forward-error" class="error-box hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Uzatish ↪</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MINI MODAL: READ RECEIPTS & COMMENTS -->
+  <div id="info-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="info-modal-title">Ma’lumot</h3>
+        <button class="icon-btn" data-close="info-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-section">
+          <div class="info-label">Kim ko‘rdi va yuklab oldi</div>
+          <div id="info-receipts" class="receipts-list"></div>
+        </div>
+        <div class="info-section">
+          <div class="info-label">Izohlar</div>
+          <div id="info-comments" class="comments-list"></div>
+          <form id="info-comment-form" class="comment-form">
+            <input id="info-comment-input" type="text" placeholder="Izoh yozing..." required />
+            <button type="submit" class="btn btn-primary small-btn">Yuborish</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROFILE EDIT MODAL -->
+  <div id="profile-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Profilni tahrirlash</h3>
+        <button class="icon-btn" data-close="profile-modal">✕</button>
+      </div>
+      <form id="profile-form" class="form-stack">
+        <div>
+          <div class="info-label">Avatar rangi</div>
+          <div id="profile-colors" class="color-swatches"></div>
+        </div>
+        <div>
+          <div class="info-label">F.I.Sh.</div>
+          <input id="profile-fullname" type="text" required />
+        </div>
+        <div>
+          <div class="info-label">Lavozim</div>
+          <input id="profile-position" type="text" required />
+        </div>
+        <hr class="divider" />
+        <div class="info-label" style="margin-bottom:0">Parolni o‘zgartirish (ixtiyoriy)</div>
+        <input id="profile-cur-pass" type="password" placeholder="Hozirgi parol" autocomplete="current-password" />
+        <input id="profile-new-pass" type="password" placeholder="Yangi parol (kamida 4 belgi)" autocomplete="new-password" />
+        <div id="profile-error" class="error-box hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Saqlash</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- USERS MODAL (ADMIN) -->
+  <div id="users-modal" class="modal-backdrop hidden">
+    <div class="modal-card wide">
+      <div class="modal-header">
+        <h3>Xodimlar</h3>
+        <button class="icon-btn" data-close="users-modal">✕</button>
+      </div>
+      <div id="users-manage-list" class="users-manage-list"></div>
+      <hr class="divider" />
+      <form id="add-user-form" class="form-stack">
+        <div class="field-row">
+          <input id="new-user-fullname" type="text" placeholder="F.I.Sh." required />
+          <input id="new-user-position" type="text" placeholder="Lavozimi" required />
+        </div>
+        <div class="field-row">
+          <input id="new-user-username" type="text" placeholder="Login" required />
+          <input id="new-user-password" type="text" placeholder="Parol" required />
+          <select id="new-user-role">
+            <option value="employee">Xodim</option>
+            <option value="admin">Rahbar</option>
+          </select>
+        </div>
+        <div id="add-user-error" class="error-box hidden"></div>
+        <button type="submit" class="btn btn-primary">Xodim qo‘shish</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

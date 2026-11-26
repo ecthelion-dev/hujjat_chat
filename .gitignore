@@ -1,0 +1,7 @@
+node_modules/
+uploads/
+portal.db
+portal.db-wal
+portal.db-shm
+.env
+.DS_Store
