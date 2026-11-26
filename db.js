@@ -1,18 +1,64 @@
 const path = require('path');
-const fs = require('fs');
 const crypto = require('crypto');
-const { DatabaseSync } = require('node:sqlite');
+const { saveFile } = require('./storage');
 
-const DB_PATH = path.join(__dirname, 'portal.db');
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const isPostgres = Boolean(process.env.DATABASE_URL);
+let pgPool = null;
+let sqliteDb = null;
 
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+if (isPostgres) {
+  const { Pool } = require('pg');
+  pgPool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+  });
+} else {
+  const { DatabaseSync } = require('node:sqlite');
+  sqliteDb = new DatabaseSync(path.join(__dirname, 'portal.db'));
+  sqliteDb.exec('PRAGMA foreign_keys = ON;');
+  sqliteDb.exec('PRAGMA journal_mode = WAL;');
 }
 
-const db = new DatabaseSync(DB_PATH);
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
+function nowLocal() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function toPgSql(sql) {
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
+}
+
+async function query(sql, params = []) {
+  if (isPostgres) {
+    const res = await pgPool.query(toPgSql(sql), params);
+    return res.rows;
+  }
+  return sqliteDb.prepare(sql).all(...params);
+}
+
+async function get(sql, params = []) {
+  const rows = await query(sql, params);
+  return rows[0] || null;
+}
+
+async function run(sql, params = []) {
+  if (isPostgres) {
+    await pgPool.query(toPgSql(sql), params);
+    return;
+  }
+  sqliteDb.prepare(sql).run(...params);
+}
+
+async function insertAndGetId(sql, params = []) {
+  if (isPostgres) {
+    const res = await pgPool.query(`${toPgSql(sql)} RETURNING id`, params);
+    return Number(res.rows[0].id);
+  }
+  const res = sqliteDb.prepare(sql).run(...params);
+  return Number(res.lastInsertRowid);
+}
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -21,7 +67,7 @@ function hashPassword(password) {
 }
 
 function verifyPassword(password, stored) {
-  const [salt, key] = stored.split(':');
+  const [salt, key] = String(stored || '').split(':');
   if (!salt || !key) return false;
   const hashBuffer = crypto.scryptSync(password, salt, 64);
   const keyBuffer = Buffer.from(key, 'hex');
@@ -29,92 +75,93 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(hashBuffer, keyBuffer);
 }
 
-function initDb() {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+async function initDb() {
+  const pk = isPostgres ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS users (
+      id ${pk},
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
       position TEXT NOT NULL DEFAULT 'Xodim',
       role TEXT NOT NULL DEFAULT 'employee',
       avatar_color TEXT NOT NULL DEFAULT '#2563eb',
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );
-
-    CREATE TABLE IF NOT EXISTS folders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS folders (
+      id ${pk},
       name TEXT UNIQUE NOT NULL,
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );
-
-    CREATE TABLE IF NOT EXISTS documents (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS documents (
+      id ${pk},
       title TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
-      file_name TEXT NOT NULL,
-      stored_name TEXT NOT NULL,
+      file_name TEXT NOT NULL DEFAULT '',
+      stored_name TEXT NOT NULL DEFAULT '',
       mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
       file_size INTEGER NOT NULL DEFAULT 0,
       visibility TEXT NOT NULL DEFAULT 'all',
       status TEXT NOT NULL DEFAULT 'new',
       uploaded_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );
-
-    CREATE TABLE IF NOT EXISTS document_access (
+      reply_to_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+      forwarded_from TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS document_access (
       document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       PRIMARY KEY (document_id, user_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS document_reads (
+    )`,
+    `CREATE TABLE IF NOT EXISTS document_reads (
       document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       viewed_at TEXT,
       downloaded_at TEXT,
       PRIMARY KEY (document_id, user_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS comments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+    )`,
+    `CREATE TABLE IF NOT EXISTS comments (
+      id ${pk},
       document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       body TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    );
-  `);
+      created_at TEXT NOT NULL
+    )`,
+  ];
 
-  // Safe schema migrations for reply & forward columns
-  const cols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
-  if (!cols.has('reply_to_id')) {
-    db.exec('ALTER TABLE documents ADD COLUMN reply_to_id INTEGER REFERENCES documents(id) ON DELETE SET NULL');
-  }
-  if (!cols.has('forwarded_from')) {
-    db.exec("ALTER TABLE documents ADD COLUMN forwarded_from TEXT NOT NULL DEFAULT ''");
+  for (const stmt of statements) {
+    await run(stmt);
   }
 
-  const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  if (userCount === 0) {
-    seedInitialData();
+  // Safe migration for existing local SQLite DBs
+  if (!isPostgres) {
+    const cols = new Set((await query('PRAGMA table_info(documents)')).map((c) => c.name));
+    if (!cols.has('reply_to_id')) {
+      await run('ALTER TABLE documents ADD COLUMN reply_to_id INTEGER REFERENCES documents(id) ON DELETE SET NULL');
+    }
+    if (!cols.has('forwarded_from')) {
+      await run("ALTER TABLE documents ADD COLUMN forwarded_from TEXT NOT NULL DEFAULT ''");
+    }
+  }
+
+  const row = await get('SELECT COUNT(*) AS count FROM users');
+  if (Number(row.count) === 0) {
+    await seedInitialData();
   }
 }
 
-function seedInitialData() {
+async function seedInitialData() {
+  const now = nowLocal();
   const defaultPass = hashPassword('123456');
-  const insertUser = db.prepare(`
-    INSERT INTO users (username, password_hash, full_name, position, role, avatar_color)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
 
   const seedUsers = [
     ['boshliq', defaultPass, 'Alisher Karimov', 'Direktor (Rahbar)', 'admin', '#1d4ed8'],
@@ -126,102 +173,52 @@ function seedInitialData() {
   ];
 
   for (const u of seedUsers) {
-    insertUser.run(...u);
+    await run(
+      `INSERT INTO users (username, password_hash, full_name, position, role, avatar_color, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [...u, now]
+    );
   }
 
-  const admin = db.prepare('SELECT id FROM users WHERE username = ?').get('boshliq');
-  const aziz = db.prepare('SELECT id FROM users WHERE username = ?').get('aziz');
-  const dilnoza = db.prepare('SELECT id FROM users WHERE username = ?').get('dilnoza');
-
-  const insertFolder = db.prepare('INSERT INTO folders (name, created_by) VALUES (?, ?)');
+  const admin = await get('SELECT id FROM users WHERE username = ?', ['boshliq']);
   const folderNames = ['Shartnomalar', 'Buyruqlar', 'Hisobotlar', 'Kadrlar', 'Umumiy'];
   const folderIds = {};
   for (const name of folderNames) {
-    const res = insertFolder.run(name, admin.id);
-    folderIds[name] = Number(res.lastInsertRowid);
+    folderIds[name] = await insertAndGetId(
+      'INSERT INTO folders (name, created_by, created_at) VALUES (?, ?, ?)',
+      [name, admin.id, now]
+    );
   }
 
-  // Create two sample files so the portal is ready to explore immediately
-  const sample1Name = 'sample-ish-rejasi.txt';
-  const sample1Content = [
-    '2026-YIL 4-CHORAK ISH REJASI',
-    '============================',
-    '',
-    '1. Barcha bo‘limlar oylik hisobotlarni har oyning 5-sanasigacha portalga yuklashi shart.',
-    '2. Yangi mijozlar bilan shartnomalar yurist (Dilnoza) va buxgalter (Azizbek) tomonidan tekshiriladi.',
-    '3. Muhim buyruqlar faqat Hujjatlar Portalida e’lon qilinadi.',
-    '',
-    'Rahbar: Alisher Karimov',
-  ].join('\n');
-  fs.writeFileSync(path.join(UPLOADS_DIR, sample1Name), sample1Content, 'utf8');
+  const sampleContent = 'Xush kelibsiz! Bu HujjatChat umumiy kanali. Istalgan fayl yoki xabarni shu yerga tashlang.';
+  const sampleStored = 'sample-welcome.txt';
+  await saveFile(Buffer.from(sampleContent, 'utf8'), sampleStored, 'text/plain; charset=utf-8');
 
-  const sample2Name = 'sample-shartnoma-shabloni.txt';
-  const sample2Content = [
-    'XIZMAT KO‘RSATISH SHARTNOMASI (SHABLON)',
-    '========================================',
-    '',
-    '1. Tomonlar: Buyurtmachi va Ijrochi.',
-    '2. To‘lov shartlari: 50% oldindan, 50% ish topshirilgandan keyin.',
-    '3. Muddat: 30 kalendar kun.',
-    '',
-    'Eslatma: Ushbu shablon faqat Buxgalteriya va Yurist uchun mo‘ljallangan.',
-  ].join('\n');
-  fs.writeFileSync(path.join(UPLOADS_DIR, sample2Name), sample2Content, 'utf8');
-
-  const insertDoc = db.prepare(`
-    INSERT INTO documents (title, description, folder_id, file_name, stored_name, mime_type, file_size, visibility, status, uploaded_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const doc1 = insertDoc.run(
-    '2026-yil 4-chorak ish rejasi',
-    'Barcha xodimlar tanishib chiqishi shart. Savollar bo‘lsa izohda yozing.',
-    folderIds['Buyruqlar'],
-    '4-chorak-ish-rejasi.txt',
-    sample1Name,
-    'text/plain; charset=utf-8',
-    Buffer.byteLength(sample1Content, 'utf8'),
-    'all',
-    'approved',
-    admin.id
+  await insertAndGetId(
+    `INSERT INTO documents (title, description, folder_id, file_name, stored_name, mime_type, file_size, visibility, status, uploaded_by, created_at, updated_at)
+     VALUES (?, '', ?, ?, ?, ?, ?, 'all', 'new', ?, ?, ?)`,
+    [
+      'HujjatChat ishga tushdi!',
+      folderIds['Umumiy'],
+      'xush-kelibsiz.txt',
+      sampleStored,
+      'text/plain; charset=utf-8',
+      Buffer.byteLength(sampleContent, 'utf8'),
+      admin.id,
+      now,
+      now,
+    ]
   );
-
-  const doc2 = insertDoc.run(
-    'Yangi hamkor shartnoma shabloni',
-    'Faqat yurist va buxgalter tekshirib, izoh qoldirishi uchun.',
-    folderIds['Shartnomalar'],
-    'shartnoma-shabloni-2026.txt',
-    sample2Name,
-    'text/plain; charset=utf-8',
-    Buffer.byteLength(sample2Content, 'utf8'),
-    'selected',
-    'new',
-    admin.id
-  );
-
-  const doc2Id = Number(doc2.lastInsertRowid);
-  const insertAccess = db.prepare('INSERT INTO document_access (document_id, user_id) VALUES (?, ?)');
-  insertAccess.run(doc2Id, aziz.id);
-  insertAccess.run(doc2Id, dilnoza.id);
-
-  // Add a sample read & comment on doc1
-  const doc1Id = Number(doc1.lastInsertRowid);
-  db.prepare(`
-    INSERT INTO document_reads (document_id, user_id, viewed_at, downloaded_at)
-    VALUES (?, ?, datetime('now', 'localtime', '-20 minutes'), datetime('now', 'localtime', '-18 minutes'))
-  `).run(doc1Id, aziz.id);
-
-  db.prepare(`
-    INSERT INTO comments (document_id, user_id, body)
-    VALUES (?, ?, ?)
-  `).run(doc1Id, aziz.id, 'Tanishib chiqdim, hisobotlar jadvalini tayyorlayapman.');
 }
 
-initDb();
-
 module.exports = {
-  db,
-  UPLOADS_DIR,
+  isPostgres,
+  nowLocal,
+  query,
+  get,
+  run,
+  insertAndGetId,
   hashPassword,
   verifyPassword,
+  initDb,
 };
